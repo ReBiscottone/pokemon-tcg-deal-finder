@@ -1,14 +1,19 @@
-"""Shared test setup: a fresh prices.db and cache, and no real HTTP call."""
+"""Shared test setup: each test runs copies of the scripts in its own folder, with no real HTTP call.
+
+The tests never import the scripts from the repo folder, so they never touch your real .env,
+prices.db or cache.db.
+"""
+import runpy
+import shutil
 import sqlite3
 import sys
 from pathlib import Path
 
+import dotenv
 import pytest
+import requests
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-
-import cache  # noqa: E402
 
 
 class FakeResponse:
@@ -23,26 +28,49 @@ class FakeResponse:
             raise RuntimeError(f"HTTP {self.status_code}")
 
 
+def no_network(*args, **kwargs):
+    raise AssertionError("a test tried a real HTTP call")
+
+
 @pytest.fixture(autouse=True)
-def clean_cache(monkeypatch):
-    """Each test gets an empty in-memory cache and no eBay token."""
-    db = sqlite3.connect(":memory:")
-    db.execute("CREATE TABLE cache (key TEXT PRIMARY KEY, saved REAL, body TEXT)")
-    monkeypatch.setattr(cache, "db", db)
-    monkeypatch.setattr(cache, "_token", None)
-    monkeypatch.setattr(cache, "_expires_at", 0.0)
+def repo(tmp_path, monkeypatch):
+    """A copy of every script in tmp_path, test keys, and no .env file or network."""
+    for script in ROOT.glob("*.py"):
+        shutil.copy(script, tmp_path / script.name)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "cache", raising=False)
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda *args, **kwargs: False)
+    monkeypatch.setattr(requests, "get", no_network)
+    monkeypatch.setattr(requests, "post", no_network)
     monkeypatch.setenv("POKEMONPRICETRACKER_API_KEY", "test-key")
+    monkeypatch.setenv("EBAY_CLIENT_ID", "test-id")
+    monkeypatch.setenv("EBAY_CLIENT_SECRET", "test-secret")
+    return tmp_path
 
 
 @pytest.fixture
-def prices_db(tmp_path):
-    """prices.db after setup_db.sql (5.4) and add_ids.sql (6.5)."""
-    path = tmp_path / "prices.db"
+def run(repo):
+    """Run one script copy as a whole file, like `python <name>`."""
+    def run_script(name):
+        return runpy.run_path(str(repo / name), run_name="__main__")
+    return run_script
+
+
+@pytest.fixture
+def prices_db(run, repo, capsys):
+    """prices.db after setup.py (5.4) and setup_ids.py (6.5)."""
+    run("setup.py")
+    run("setup_ids.py")
+    capsys.readouterr()  # drop the setup output
+    return repo / "prices.db"
+
+
+def query(path, sql):
     con = sqlite3.connect(path)
-    con.executescript((ROOT / "setup_db.sql").read_text())
-    con.executescript((ROOT / "add_ids.sql").read_text())
+    out = con.execute(sql).fetchall()
     con.close()
-    return path
+    return out
 
 
 def days_ago(path, days):
