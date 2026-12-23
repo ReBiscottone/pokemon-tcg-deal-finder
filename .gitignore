@@ -1,0 +1,9 @@
+# Your keys
+.env
+# Saved API answers and price history: the data is not ours to publish
+cache.db
+prices.db
+*.db
+.venv/
+__pycache__/
+.pytest_cache/
