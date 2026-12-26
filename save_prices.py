@@ -1,42 +1,39 @@
-"""Lesson 6.5: save today's price for every card that has a tcgplayer_id."""
+"""Lesson 6.5: save today's price for every card that has a tcgplayer_id.
+
+Run it from the repo folder: python save_prices.py
+"""
 import os
 import sqlite3
-from pathlib import Path
 
 from dotenv import load_dotenv
 
 from cache import card  # lesson 6.4: cached PokemonPriceTracker lookup
 
-HERE = Path(__file__).resolve().parent
+load_dotenv()
+KEY = os.environ["POKEMONPRICETRACKER_API_KEY"]
 
 SAVE = """
-INSERT INTO prices (card_id, price_date, price_usd)
+INSERT INTO prices
+  (card_id, price_date, price_usd)
 VALUES (?, date('now'), ?)
-ON CONFLICT (card_id, price_date) DO UPDATE SET price_usd = excluded.price_usd
+ON CONFLICT (card_id, price_date)
+DO UPDATE SET
+  price_usd = excluded.price_usd;
 """
 
+TODO = "SELECT card_id, tcgplayer_id FROM cards WHERE tcgplayer_id IS NOT NULL"
 
-def main(db_path=HERE / "prices.db"):
-    load_dotenv(HERE / ".env")
-    key = os.environ["POKEMONPRICETRACKER_API_KEY"]
-    con = sqlite3.connect(db_path)
-    con.execute("PRAGMA foreign_keys = ON")  # off by default, so set it on every connection
+con = sqlite3.connect("prices.db")
+con.execute("PRAGMA foreign_keys = ON")
+todo = con.execute(TODO).fetchall()
 
-    todo = con.execute(
-        "SELECT card_id, tcgplayer_id FROM cards WHERE tcgplayer_id IS NOT NULL"
-    ).fetchall()
+rows = []
+for card_id, tcg_id in todo:
+    price = card(tcg_id, KEY)["prices"]["market"]
+    if price is not None:  # skip missing prices
+        rows.append((card_id, price))
 
-    rows = []
-    for card_id, tcg_id in todo:
-        market = card(tcg_id, key)["prices"]["market"]
-        if market is not None:  # a card can come back without a price
-            rows.append((card_id, market))
-
-    with con:  # one transaction: all rows or none, committed at the end
-        con.executemany(SAVE, rows)
-    con.close()
-    print(f"saved {len(rows)} prices")
-
-
-if __name__ == "__main__":
-    main()
+with con:  # one commit, at the end
+    con.executemany(SAVE, rows)
+print(f"saved {len(rows)} prices")
+con.close()

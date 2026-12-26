@@ -1,26 +1,33 @@
 """Lesson 6.4: the cache saves credits, and eBay answers are never saved."""
+import importlib
 import time
 
 import pytest
+import requests
 
-import cache
 from conftest import FakeResponse
 
 CARD = {"tcgPlayerId": "610516", "name": "Umbreon ex", "prices": {"market": 1011.54}}
 
 
-def test_second_lookup_costs_no_credit(monkeypatch):
+@pytest.fixture
+def cache(repo):
+    """cache.py from the test's own folder, with an empty cache.db and no eBay token."""
+    return importlib.import_module("cache")
+
+
+def test_second_lookup_costs_no_credit(cache, monkeypatch):
     calls = []
-    monkeypatch.setattr(cache.requests, "get",
+    monkeypatch.setattr(requests, "get",
                         lambda *a, **k: calls.append(k) or FakeResponse({"data": CARD}))
     assert cache.card("610516", "key") == CARD
     assert cache.card("610516", "key") == CARD
     assert len(calls) == 1
 
 
-def test_expired_answer_is_fetched_again(monkeypatch):
+def test_expired_answer_is_fetched_again(cache, monkeypatch):
     calls = []
-    monkeypatch.setattr(cache.requests, "get",
+    monkeypatch.setattr(requests, "get",
                         lambda *a, **k: calls.append(k) or FakeResponse({"data": CARD}))
     cache.card("610516", "key")
     cache.db.execute("UPDATE cache SET saved = ?", (time.time() - cache.TTL - 1,))
@@ -28,46 +35,50 @@ def test_expired_answer_is_fetched_again(monkeypatch):
     assert len(calls) == 2
 
 
-def test_per_minute_limit_waits_and_tries_once_more(monkeypatch):
+def test_per_minute_limit_waits_and_tries_once_more(cache, monkeypatch):
     answers = [FakeResponse({"limitType": "per_minute"}, 429, {"Retry-After": "7"}),
                FakeResponse({"data": CARD})]
     slept = []
-    monkeypatch.setattr(cache.requests, "get", lambda *a, **k: answers.pop(0))
-    monkeypatch.setattr(cache.time, "sleep", slept.append)
+    monkeypatch.setattr(requests, "get", lambda *a, **k: answers.pop(0))
+    monkeypatch.setattr(time, "sleep", slept.append)
     assert cache.card("610516", "key") == CARD
     assert slept == [7]
 
 
-def test_daily_limit_stops_the_run(monkeypatch):
-    monkeypatch.setattr(cache.requests, "get",
+def test_daily_limit_stops_the_run(cache, monkeypatch):
+    monkeypatch.setattr(requests, "get",
                         lambda *a, **k: FakeResponse({"limitType": "daily"}, 429))
     with pytest.raises(SystemExit, match="00:00 UTC"):
         cache.card("610516", "key")
 
 
-def test_ebay_token_is_reused_until_it_expires(monkeypatch):
+def test_ebay_token_is_reused_until_it_expires(cache, monkeypatch):
     posts = []
-    monkeypatch.setattr(cache.requests, "post", lambda *a, **k: posts.append(k) or FakeResponse(
+    monkeypatch.setattr(requests, "post", lambda *a, **k: posts.append(k) or FakeResponse(
         {"access_token": f"t{len(posts)}", "expires_in": 7200}))
-    assert cache.ebay_token("id", "secret") == cache.ebay_token("id", "secret") == "t1"
+    assert cache.ebay_token() == cache.ebay_token() == "t1"
+    assert posts[0]["auth"] == ("test-id", "test-secret")
     monkeypatch.setattr(cache, "_expires_at", time.time() - 1)
-    assert cache.ebay_token("id", "secret") == "t2"
+    assert cache.ebay_token() == "t2"
 
 
-def test_ebay_401_gets_one_new_token_and_one_retry(monkeypatch):
-    monkeypatch.setattr(cache.requests, "post", lambda *a, **k: FakeResponse(
+def test_ebay_401_gets_one_new_token_and_one_retry(cache, monkeypatch):
+    posts = []
+    monkeypatch.setattr(requests, "post", lambda *a, **k: posts.append(k) or FakeResponse(
+        {"access_token": f"t{len(posts)}", "expires_in": 7200}))
+    answers, sent = [FakeResponse({}, 401), FakeResponse({"itemSummaries": []})], []
+    monkeypatch.setattr(requests, "get",
+                        lambda *a, **k: sent.append(k["headers"]["Authorization"]) or answers.pop(0))
+    assert cache.ebay_search({"q": "x"}) == {"itemSummaries": []}
+    assert sent == ["Bearer t1", "Bearer t2"]
+
+
+def test_cache_never_holds_ebay_answers(cache, monkeypatch):
+    monkeypatch.setattr(requests, "post", lambda *a, **k: FakeResponse(
         {"access_token": "t", "expires_in": 7200}))
-    answers = [FakeResponse({}, 401), FakeResponse({"itemSummaries": []})]
-    monkeypatch.setattr(cache.requests, "get", lambda *a, **k: answers.pop(0))
-    assert cache.ebay_search({"q": "x"}, "id", "secret") == {"itemSummaries": []}
-
-
-def test_cache_never_holds_ebay_answers(monkeypatch):
-    monkeypatch.setattr(cache.requests, "post", lambda *a, **k: FakeResponse(
-        {"access_token": "t", "expires_in": 7200}))
-    monkeypatch.setattr(cache.requests, "get", lambda *a, **k: FakeResponse(
+    monkeypatch.setattr(requests, "get", lambda *a, **k: FakeResponse(
         {"data": CARD, "itemSummaries": []}))
     cache.card("610516", "key")
-    cache.ebay_search({"q": "x"}, "id", "secret")
+    cache.ebay_search({"q": "x"})
     keys = [k for (k,) in cache.db.execute("SELECT key FROM cache")]
     assert keys == ["ppt:610516"]
