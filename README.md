@@ -70,7 +70,7 @@ To check every 15 minutes on macOS or Linux, add one line with `crontab -e` (use
 */15 * * * * cd /full/path/to/pokemon-tcg-deal-finder && .venv/bin/python alert_deals.py >> alert.log 2>&1
 ```
 
-That is 96 eBay searches a day, well under the free 5,000 a day. On Windows, use Task Scheduler: `schtasks /create /sc minute /mo 15 /tn "Deal alerts" /tr "<your command>"`.
+That is 96 eBay searches a day, well under the free 5,000 a day. On Windows, use Task Scheduler: `schtasks /create /sc minute /mo 15 /tn "Deal alerts" /tr "cmd /c cd /d <your repo folder> && .venv\Scripts\python.exe alert_deals.py >> alert.log 2>&1"`. The `cd /d` moves into the repo first, so the script finds `prices.db`.
 
 ## Condition check (lesson 7.5)
 
